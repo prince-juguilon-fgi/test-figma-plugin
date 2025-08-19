@@ -1,0 +1,9 @@
+{
+  "name": "Selection Logger",
+  "id": "selection-logger",
+  "api": "1.0.0",
+  "main": "dist/index.js",
+  "ui": "ui.html",
+  "editorType": ["figma"],
+  "documentAccess": "dynamic-page"
+}
