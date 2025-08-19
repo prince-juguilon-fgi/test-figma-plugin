@@ -52,11 +52,19 @@
   <div class="container">
     <div class="selection-count" id="selectionCount">No items selected</div>
     <button id="exportBtn" disabled>Export to JSON</button>
+    
+    <div style="margin-top: 16px; padding-top: 16px; border-top: 1px solid #eee;">
+      <input type="file" id="fileInput" accept=".json" style="display: none;">
+      <button id="importBtn">Import from JSON</button>
+    </div>
+    
     <div class="status" id="status"></div>
   </div>
 
   <script>
     const exportBtn = document.getElementById('exportBtn');
+    const importBtn = document.getElementById('importBtn');
+    const fileInput = document.getElementById('fileInput');
     const selectionCount = document.getElementById('selectionCount');
     const status = document.getElementById('status');
     
@@ -64,6 +72,34 @@
     exportBtn.addEventListener('click', () => {
       parent.postMessage({ pluginMessage: { type: 'export-json' } }, '*');
       status.textContent = 'Exporting...';
+    });
+    
+    // Handle import button click
+    importBtn.addEventListener('click', () => {
+      fileInput.click();
+    });
+    
+    // Handle file selection
+    fileInput.addEventListener('change', (event) => {
+      const file = event.target.files[0];
+      if (file) {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          try {
+            const jsonData = JSON.parse(e.target.result);
+            parent.postMessage({ 
+              pluginMessage: { 
+                type: 'import-json', 
+                data: jsonData 
+              } 
+            }, '*');
+            status.textContent = 'Importing...';
+          } catch (error) {
+            status.textContent = 'Invalid JSON file';
+          }
+        };
+        reader.readAsText(file);
+      }
     });
     
     // Function to download JSON as file
@@ -99,6 +135,19 @@
         const filename = `figma-export-${timestamp}.json`;
         downloadJSON(data, filename);
         status.textContent = 'JSON file downloaded!';
+        setTimeout(() => {
+          status.textContent = '';
+        }, 2000);
+      } else if (type === 'import-complete') {
+        status.textContent = `Imported ${data.updated} updated, ${data.created} created`;
+        setTimeout(() => {
+          status.textContent = '';
+        }, 3000);
+      } else if (type === 'import-error') {
+        status.textContent = `Import error: ${data}`;
+        setTimeout(() => {
+          status.textContent = '';
+        }, 3000);
       } else if (type === 'export-complete') {
         setTimeout(() => {
           status.textContent = '';

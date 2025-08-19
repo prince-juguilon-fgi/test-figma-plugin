@@ -1,7 +1,7 @@
 /// <reference types="@figma/plugin-typings" />
 
 // Show the UI
-figma.showUI(__html__, { width: 240, height: 120 });
+figma.showUI(__html__, { width: 240, height: 180 });
 
 // Function to extract node details
 function extractNodeDetails(node: SceneNode): any {
@@ -71,8 +71,166 @@ figma.on('selectionchange', () => {
   }
 });
 
+// Function to find a node by ID in the current page
+function findNodeById(id: string): SceneNode | null {
+  function searchNode(node: BaseNode): SceneNode | null {
+    if (node.id === id && 'type' in node) {
+      return node as SceneNode;
+    }
+    if ('children' in node) {
+      for (const child of (node as ChildrenMixin).children) {
+        const found = searchNode(child);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+  
+  return searchNode(figma.currentPage);
+}
+
+// Function to update node properties safely
+function updateNodeProperties(node: SceneNode, nodeData: any): void {
+  try {
+    // Update basic properties
+    if (nodeData.name && nodeData.name !== node.name) {
+      node.name = nodeData.name;
+    }
+    if (typeof nodeData.visible === 'boolean' && nodeData.visible !== node.visible) {
+      node.visible = nodeData.visible;
+    }
+    if (typeof nodeData.locked === 'boolean' && nodeData.locked !== node.locked) {
+      node.locked = nodeData.locked;
+    }
+
+    // Update position for nodes that support it
+    if ('x' in node && typeof nodeData.x === 'number') {
+      try {
+        (node as any).x = nodeData.x;
+      } catch (e) {
+        console.log(`Cannot set x position for ${node.type}`);
+      }
+    }
+    if ('y' in node && typeof nodeData.y === 'number') {
+      try {
+        (node as any).y = nodeData.y;
+      } catch (e) {
+        console.log(`Cannot set y position for ${node.type}`);
+      }
+    }
+
+    // Update size for nodes that support it
+    if ('resize' in node && typeof nodeData.width === 'number' && typeof nodeData.height === 'number') {
+      try {
+        (node as any).resize(nodeData.width, nodeData.height);
+      } catch (e) {
+        // Try setting width and height directly if resize fails
+        try {
+          if ('width' in node) (node as any).width = nodeData.width;
+          if ('height' in node) (node as any).height = nodeData.height;
+        } catch (e2) {
+          console.log(`Cannot resize ${node.type}`);
+        }
+      }
+    }
+
+    // Update rotation for nodes that support it
+    if ('rotation' in node && typeof nodeData.rotation === 'number') {
+      try {
+        (node as any).rotation = nodeData.rotation;
+      } catch (e) {
+        console.log(`Cannot set rotation for ${node.type}`);
+      }
+    }
+
+    // Update fills for nodes that support them
+    if ('fills' in node && nodeData.fills && Array.isArray(nodeData.fills)) {
+      try {
+        (node as any).fills = nodeData.fills;
+      } catch (e) {
+        console.log(`Cannot set fills for ${node.type}`);
+      }
+    }
+
+    // Update strokes for nodes that support them
+    if ('strokes' in node && nodeData.strokes && Array.isArray(nodeData.strokes)) {
+      try {
+        (node as any).strokes = nodeData.strokes;
+      } catch (e) {
+        console.log(`Cannot set strokes for ${node.type}`);
+      }
+    }
+
+    // Update text properties for TEXT nodes
+    if (node.type === 'TEXT' && nodeData.type === 'TEXT') {
+      const textNode = node as TextNode;
+      try {
+        if (nodeData.characters && nodeData.characters !== textNode.characters) {
+          textNode.characters = nodeData.characters;
+        }
+        if (nodeData.fontSize && nodeData.fontSize !== textNode.fontSize) {
+          textNode.fontSize = nodeData.fontSize;
+        }
+        if (nodeData.fontName && JSON.stringify(nodeData.fontName) !== JSON.stringify(textNode.fontName)) {
+          textNode.fontName = nodeData.fontName;
+        }
+      } catch (e) {
+        console.log(`Cannot update text properties: ${e}`);
+      }
+    }
+  } catch (error) {
+    console.error(`Error updating node properties for ${node.type}:`, error);
+    throw error;
+  }
+}
+
+// Function to create a new node based on type and data
+function createNodeFromData(nodeData: any): SceneNode | null {
+  let newNode: SceneNode | null = null;
+
+  try {
+    switch (nodeData.type) {
+      case 'RECTANGLE':
+        newNode = figma.createRectangle();
+        break;
+      case 'ELLIPSE':
+        newNode = figma.createEllipse();
+        break;
+      case 'TEXT':
+        newNode = figma.createText();
+        break;
+      case 'FRAME':
+        newNode = figma.createFrame();
+        break;
+      case 'GROUP':
+        newNode = figma.group([], figma.currentPage);
+        break;
+      case 'LINE':
+        newNode = figma.createLine();
+        break;
+      default:
+        console.log(`Cannot create node of type: ${nodeData.type}`);
+        return null;
+    }
+
+    if (newNode) {
+      // Set the ID to match the imported data
+      // Note: We can't actually set the ID in Figma, so we'll update properties instead
+      updateNodeProperties(newNode, nodeData);
+      
+      // Add to current page
+      figma.currentPage.appendChild(newNode);
+    }
+
+    return newNode;
+  } catch (error) {
+    console.error('Error creating node:', error);
+    return null;
+  }
+}
+
 // Handle messages from UI
-figma.ui.onmessage = (msg) => {
+figma.ui.onmessage = async (msg) => {
   if (msg.type === 'export-json') {
     const selection = figma.currentPage.selection;
     
@@ -103,6 +261,63 @@ figma.ui.onmessage = (msg) => {
     console.log('Exported JSON:', jsonString);
     
     figma.ui.postMessage({ type: 'export-complete' });
+  } 
+  else if (msg.type === 'import-json') {
+    try {
+      const importData = msg.data;
+      
+      if (!importData.nodes || !Array.isArray(importData.nodes)) {
+        figma.ui.postMessage({
+          type: 'import-error',
+          data: 'Invalid JSON format - missing nodes array'
+        });
+        return;
+      }
+
+      let updatedCount = 0;
+      let createdCount = 0;
+
+      // Load fonts for text nodes
+      const textNodes = importData.nodes.filter((node: any) => node.type === 'TEXT');
+      if (textNodes.length > 0) {
+        // Load default font
+        await figma.loadFontAsync({ family: "Roboto", style: "Regular" });
+      }
+
+      for (const nodeData of importData.nodes) {
+        // Try to find existing node by ID
+        const existingNode = findNodeById(nodeData.id);
+        
+        if (existingNode) {
+          // Update existing node
+          updateNodeProperties(existingNode, nodeData);
+          updatedCount++;
+        } else {
+          // Create new node
+          const newNode = createNodeFromData(nodeData);
+          if (newNode) {
+            createdCount++;
+          }
+        }
+      }
+
+      figma.notify(`Import complete: ${updatedCount} updated, ${createdCount} created`);
+      
+      figma.ui.postMessage({
+        type: 'import-complete',
+        data: { updated: updatedCount, created: createdCount }
+      });
+
+      console.log(`Import complete: ${updatedCount} nodes updated, ${createdCount} nodes created`);
+
+    } catch (error) {
+      console.error('Import error:', error);
+      figma.ui.postMessage({
+        type: 'import-error',
+        data: error instanceof Error ? error.message : 'Unknown error'
+      });
+      figma.notify('Import failed - check console for details');
+    }
   }
 };
 
